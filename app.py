@@ -920,7 +920,24 @@ def amazon_payment_enrichment(path):
                 d["total_deductions"]=total
             if pdate:
                 ds=pd.to_datetime(g[pdate],errors="coerce").dropna()
-                if not ds.empty: d["payment_date"]=ds.max().date().isoformat()
+                if not ds.empty:
+                    d["payment_date"]=ds.max().date().isoformat()
+
+                # Refund Date = latest transaction release date of the
+                # Amazon Payments refund/reversal rows for this Order ID.
+                if typ:
+                    refund_date_mask = (
+                        g[typ].fillna("").astype(str)
+                        .str.contains("refund|reversal",case=False,na=False)
+                    )
+                    refund_dates = pd.to_datetime(
+                        g.loc[refund_date_mask,pdate],
+                        errors="coerce"
+                    ).dropna()
+                    if not refund_dates.empty:
+                        d["refund_date"] = (
+                            refund_dates.max().date().isoformat()
+                        )
             if settlement:
                 d["payment_reference"]=" | ".join(dict.fromkeys([txt(v) for v in g[settlement] if txt(v)]))
             if status:
@@ -936,6 +953,7 @@ def amazon_payment_enrichment(path):
         deductions = 0.0
         refs = []
         dates = []
+        refund_dates = []
         for rid in related_ids:
             src = result.get(rid,{})
             net += float(src.get("net_pay_received",0) or 0)
@@ -946,6 +964,8 @@ def amazon_payment_enrichment(path):
                 refs.extend([x.strip() for x in str(src["payment_reference"]).split("|") if x.strip()])
             if src.get("payment_date"):
                 dates.append(src["payment_date"])
+            if src.get("refund_date"):
+                refund_dates.append(src["refund_date"])
         dest["net_pay_received"] = net
         dest["refund"] = refund
         dest["adjustment"] = adjustment
@@ -954,6 +974,8 @@ def amazon_payment_enrichment(path):
             dest["payment_reference"] = " | ".join(dict.fromkeys(refs))
         if dates:
             dest["payment_date"] = max(dates)
+        if refund_dates:
+            dest["refund_date"] = max(refund_dates)
     return result
 
 
@@ -1458,7 +1480,7 @@ def normalize_amazon(reco, source_path):
             ),
             "transaction_status": settlement_status_from_remark(remark,payment_status),
             "payment_date": payment_enrichment.get(oid,{}).get("payment_date"),
-            "refund_date": None,
+            "refund_date": payment_enrichment.get(oid,{}).get("refund_date"),
             "payment_reference": payment_enrichment.get(oid,{}).get("payment_reference",""),
             "reimbursement_reason": reimbursement_enrichment.get(oid,{}).get("reason",txt(r.get("Reason"))),
             "pending_remarks": remark,
@@ -2621,8 +2643,10 @@ def ecom_process_display(master):
     out["Return Type"] = master["return_status"]
     out["Payment Status"] = master["payment_status"]
     out["Rece Amount"] = master.get("net_pay_received",0)
+    out["Rece Amount Date"] = master.get("payment_date","")
     out["Deferred Amount"] = master.get("deferred_amount",0)
     out["Refund"] = master["refund"]
+    out["Refund Date"] = master.get("refund_date","")
     out["Reimbursement"] = master["reimbursement"]
     out["Adjustment"] = master.get("adjustment",0)
     out["Sale Invoice No"] = master["invoice_no"]
@@ -2687,7 +2711,10 @@ def settlement_process_display(master):
     out["Return Qty"] = master["cn_qty"]
     out["Return Price (CN Price)"] = master["cn_price"]
     out["Payment Received"] = master.get("net_pay_received",0)
+    out["Payment Received Date"] = master.get("payment_date","")
     out["Deferred Amount"] = master.get("deferred_amount",0)
+    out["Refund"] = master.get("refund",0)
+    out["Refund Date"] = master.get("refund_date","")
     out["Total Deductions"] = master.get("total_deductions",None)
     out["Transaction Status"] = master.get("transaction_status","")
     return out
@@ -2844,8 +2871,10 @@ ECOM_VISIBLE_COLUMNS = [
     "Return Type",
     "Payment Status",
     "Rece Amount",
+    "Rece Amount Date",
     "Deferred Amount",
     "Refund",
+    "Refund Date",
     "Reimbursement",
     "Adjustment",
     "Sale Invoice No",
@@ -2873,7 +2902,8 @@ SETTLEMENT_VISIBLE_COLUMNS = [
     "Order No","Replacement Order","Order Date/Shipment Date","Order Qty",
     "Order Price","Sale (Invoice No)","Sale Date (Invoice Date)","Sale Qty",
     "Sale Price","Return (CN No)","Return Date (CN Date)","Return Qty",
-    "Return Price (CN Price)","Payment Received","Deferred Amount","Total Deductions",
+    "Return Price (CN Price)","Payment Received","Payment Received Date",
+    "Deferred Amount","Refund","Refund Date","Total Deductions",
     "Transaction Status",
 ]
 
@@ -2895,8 +2925,10 @@ ECOM_EXPORT_HEADERS = [
     "Return Type",
     "Payment Status",
     "Rece Amount",
+    "Rece Amount Date",
     "Deferred Amount",
     "Refund",
+    "Refund Date",
     "Reimbursement",
     "Adjustment",
     "Sale Invoice No",
@@ -2924,7 +2956,8 @@ SETTLEMENT_EXPORT_HEADERS = [
     "Order No","Replacement Order","Order Date/Shipment Date","Order Qty",
     "Order Price","Sale (Invoice No)","Sale Date (Invoice Date)","Sale Qty",
     "Sale Price","Return (CN No)","Return Date (CN Date)","Return Qty",
-    "Return Price (CN Price)","Payment Received","Deferred Amount","Total Deductions",
+    "Return Price (CN Price)","Payment Received","Payment Received Date",
+    "Deferred Amount","Refund","Refund Date","Total Deductions",
     "Transaction Status",
 ]
 
@@ -3220,7 +3253,7 @@ def protected_branch_pending_download(view, branch):
         for cell in row:
             cell.protection = Protection(locked=True)
 
-    # Unlock only the seven approved team columns.
+    # Unlock only the approved team columns.
     for header in TEAM_EDITABLE_COLUMNS:
         col_idx = header_map.get(header)
         if not col_idx:
@@ -3265,7 +3298,7 @@ def protected_branch_pending_download(view, branch):
 
 def apply_branch_team_workbook(uploaded, branch):
     """
-    Apply ONLY the seven permitted team fields.
+    Apply ONLY the permitted team fields.
     Any edits to source/reconciliation columns are ignored.
     Branch mismatch is rejected.
     Task Status is automatic:
@@ -3321,13 +3354,14 @@ def apply_branch_team_workbook(uploaded, branch):
         tei_no = txt(r.get("TEI No"))
         tei_date = iso_date(r.get("TEI Date"))
         ticket = txt(r.get("Ticket Raised If Any"))
+        ticket_raised_date = iso_date(r.get("Ticket Raised Date"))
         team_remarks = txt(r.get("Team Remarks"))
         completed_date = iso_date(r.get("Task Completed Date"))
 
         # Ignore rows where the team made no permitted update.
         any_update = any([
             mir_no, mir_date, tei_no, tei_date,
-            ticket, team_remarks, completed_date
+            ticket, ticket_raised_date, team_remarks, completed_date
         ])
         if not any_update:
             continue
@@ -3421,6 +3455,9 @@ def apply_branch_team_workbook(uploaded, branch):
                         ticket_raised=CASE
                             WHEN ?<>'' THEN ? ELSE ticket_raised
                         END,
+                        raised_date=CASE
+                            WHEN ? IS NOT NULL THEN ? ELSE raised_date
+                        END,
                         last_update=?
                     WHERE portal=? AND order_no=? AND task_type=?
                 """,(
@@ -3429,6 +3466,7 @@ def apply_branch_team_workbook(uploaded, branch):
                     new_status,completed_date,date.today().isoformat(),
                     team_remarks,team_remarks,
                     ticket,ticket,
+                    ticket_raised_date,ticket_raised_date,
                     now,portal,oid,task_type
                 ))
 
@@ -3443,7 +3481,8 @@ def apply_branch_team_workbook(uploaded, branch):
                     (
                         f"MIR={mir_no}; MIR Date={mir_date}; "
                         f"TEI={tei_no}; TEI Date={tei_date}; "
-                        f"Ticket={ticket}; Remarks={team_remarks}; "
+                        f"Ticket={ticket}; Ticket Date={ticket_raised_date}; "
+                        f"Remarks={team_remarks}; "
                         f"Completed={completed_date}; Status={new_status}"
                     )
                 ))
@@ -3797,7 +3836,7 @@ backfill_missing_tasks_from_master()
 # UI
 # ============================================================
 st.title("E-Commerce Reconciliation Control Tower")
-st.caption("Build: v14.15 — Settlement Marketplace + Date Filters")
+st.caption("Build: v14.19 — Rece/Refund Dates on E-Com + Settlement")
 st.caption(
     "Persistent multi-portal reconciliation. Amazon and Flipkart can be uploaded together "
     "or one by one. All reconciliation, task and MIR updates are stored locally and remain "
@@ -4359,22 +4398,23 @@ elif workspace == "Pending Task Dashboard":
     ):
         log_activity("PENDING TASK DOWNLOAD",details=f"{len(filtered)} filtered task rows downloaded")
 
-    st.info("Download the filtered Pending Task workbook here. Only MIR No, MIR Date, TEI No, TEI Date, Ticket Raised If Any, Team Remarks and Task Completed Date are editable. Upload the completed workbook under the corresponding MIR branch.")
+    st.info("Download the filtered Pending Task workbook here. Only MIR No, MIR Date, TEI No, TEI Date, Ticket Raised If Any, Ticket Raised Date, Team Remarks and Task Completed Date are editable. Upload the completed workbook under the corresponding MIR branch.")
 
 # ------------------------------------------------------------
 # MIR BRANCH DASHBOARDS
 # ------------------------------------------------------------
 elif workspace in ["MIR 1600","MIR 5400","MIR 5600","MIR 7800"]:
     branch = workspace.replace("MIR ","")
-    st.subheader(f"Branch {branch} — Pending Task & MIR Working")
+    st.subheader(f"MIR {branch} — Pending Tasks (Order-wise Reconciliation)")
     st.info(f"Responsible: {MIR_BRANCH_PEOPLE[branch]}")
 
     st.write(
-        "Download pending tasks for this branch in the same main reconciliation "
-        "format. Only MIR No, MIR Date, TEI No, TEI Date, Ticket Raised If Any, "
-        "Team Remarks and Task Completed Date are editable. All source/reconciliation "
-        "columns are locked. Upload the same workbook here after working; "
-        "the main reconciliation updates automatically."
+        "This branch shows only active Pending / Working tasks, using the exact "
+        "same Order-wise Reconciliation format as the main E-Com dashboard for "
+        "viewing, downloading and team upload. "
+        "The team can edit only MIR No, MIR Date, TEI No, TEI Date, "
+        "Ticket Raised If Any, Ticket Raised Date, Team Remarks and "
+        "Task Completed Date. All other reconciliation columns remain locked."
     )
 
     # --------------------------------------------------------
@@ -4402,6 +4442,17 @@ elif workspace in ["MIR 1600","MIR 5400","MIR 5600","MIR 7800"]:
             == ""
         )
         branch_tasks.loc[blank_status, "Task Status"] = "Pending"
+
+        # MIR workspaces show ONLY active pending tasks.
+        # Completed tasks remain preserved in history/main reconciliation
+        # but are not shown in the MIR team workspace.
+        branch_tasks = branch_tasks[
+            branch_tasks["Task Status"]
+            .fillna("")
+            .astype(str)
+            .str.strip()
+            .isin(["Pending", "Working"])
+        ].copy()
 
         # Same filters as Pending Task Dashboard.
         filtered_branch_tasks = apply_global_filters(
@@ -4441,31 +4492,23 @@ elif workspace in ["MIR 1600","MIR 5400","MIR 5600","MIR 7800"]:
             ),
         )
 
-        task_cols = [
-            "Market Place",
-            "Branch Code",
-            "Order No",
-            "Task Type",
-            "Pending Remarks",
-            "Task Status",
-            "Pending Task Created Date",
-            "Aging Days of Task Pending/Completed",
-            "Team Remarks",
-            "Task Completed Date",
-        ]
+        # Exact same visible format as Order-wise Reconciliation.
+        branch_orderwise_view = exact_dashboard_export(
+            filtered_branch_tasks,
+            ECOM_VISIBLE_COLUMNS,
+            ECOM_EXPORT_HEADERS,
+        )
 
         st.dataframe(
-            filtered_branch_tasks[
-                [c for c in task_cols if c in filtered_branch_tasks.columns]
-            ],
+            branch_orderwise_view,
             use_container_width=True,
             hide_index=True,
         )
 
         st.download_button(
-            f"Download Branch {branch} Pending Tasks",
+            f"Download MIR {branch} Pending Tasks",
             protected_branch_pending_download(filtered_branch_tasks, branch),
-            file_name=f"Branch_{branch}_Pending_Tasks_{date.today().isoformat()}.xlsx",
+            file_name=f"MIR_{branch}_Pending_Orderwise_{date.today().isoformat()}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             use_container_width=True,
         )
@@ -4476,21 +4519,22 @@ elif workspace in ["MIR 1600","MIR 5400","MIR 5600","MIR 7800"]:
     # B) TEAM WORKING SHEET UPLOAD — same logic as old
     #    Branch MIR Task Update, but inside each MIR branch.
     # --------------------------------------------------------
-    st.markdown("### Upload Completed / Working Task Sheet")
+    st.markdown("### Upload MIR Order-wise Working Sheet")
     st.caption(
-        "Use the same protected XLSX downloaded above. You may edit only: "
-        "MIR No, MIR Date, TEI No, TEI Date, Ticket Raised If Any, "
-        "Team Remarks and Task Completed Date. Task Status is updated automatically."
+        "Upload the same protected Order-wise Reconciliation XLSX downloaded above. "
+        "Editable columns: MIR No, MIR Date, TEI No, TEI Date, "
+        "Ticket Raised If Any, Ticket Raised Date, Team Remarks and "
+        "Task Completed Date. Task Status is updated automatically."
     )
 
     branch_team_file = st.file_uploader(
-        f"Upload Branch {branch} Team Working Sheet",
+        f"Upload MIR {branch} Order-wise Working Sheet",
         type=["xlsx"],
         key=f"team_update_{branch}",
     )
 
     if branch_team_file and st.button(
-        f"Apply Branch {branch} Team Updates",
+        f"Apply MIR {branch} Order-wise Updates",
         type="primary",
         use_container_width=True,
         key=f"apply_team_update_{branch}",
@@ -4524,165 +4568,82 @@ elif workspace in ["MIR 1600","MIR 5400","MIR 5600","MIR 7800"]:
     st.divider()
 
     # --------------------------------------------------------
-    # C) MIR SHEET UPLOAD
+    # C) SAVED MIR / ORDER-WISE DETAIL VIEW
+    # The separate legacy MIR sheet uploader has been removed.
+    # Team updates now use only the protected Order-wise Reconciliation workbook.
+
+    # C) SAVED MIR / ORDER-WISE DETAIL VIEW
     # --------------------------------------------------------
-    st.markdown(f"### MIR {branch} Details Upload")
-    st.caption(
-        "Upload the branch MIR sheet to update MIR No / MIR Date / "
-        "TEI No / TEI Date / SR details in the main reconciliation."
-    )
+    st.markdown(f"### MIR {branch} — Current Pending Tasks")
 
-    mir_uploaded = st.file_uploader(
-        f"Upload Branch {branch} MIR Sheet",
-        type=["xlsx","csv"],
-        key=f"mir_upload_{branch}",
-    )
+    current_branch = ecom_process_display(load_master())
 
-    if mir_uploaded and st.button(
-        f"Save MIR {branch} Updates",
-        type="primary",
-        use_container_width=True,
-        key=f"save_mir_{branch}",
-    ):
-        try:
-            mir_df = (
-                pd.read_csv(mir_uploaded)
-                if mir_uploaded.name.lower().endswith(".csv")
-                else pd.read_excel(mir_uploaded)
-            )
-
-            n = apply_mir_upload(branch, mir_df)
-
-            log_activity(
-                "MIR UPDATE",
-                branch=branch,
-                filename=mir_uploaded.name,
-                details=f"{n} MIR row(s) saved",
-            )
-
-            st.success(
-                f"{n} MIR row(s) saved permanently. "
-                "Main reconciliation has been updated."
-            )
-
-            st.rerun()
-
-        except Exception as exc:
-            st.error(str(exc))
-
-    st.divider()
-
-    # --------------------------------------------------------
-    # D) SAVED MIR DETAIL VIEW
-    # --------------------------------------------------------
-    st.markdown(f"### Saved MIR {branch} Details")
-
-    master = ecom_process_display(load_master())
-    mir = load_mir()
-
-    if mir.empty:
-        st.info("No MIR records stored for this branch yet.")
+    if current_branch.empty:
+        st.info("No reconciliation data stored yet.")
     else:
-        mir = mir[mir["branch_code"].astype(str) == branch].copy()
+        current_branch = current_branch[
+            current_branch["Branch Code"].fillna("").astype(str).str.strip()
+            == str(branch)
+        ].copy()
 
-        if mir.empty:
-            st.info("No MIR records stored for this branch yet.")
-        else:
-            base = mir.rename(
-                columns={
-                    "branch_code": "Branch Code",
-                    "order_no": "Order No",
-                    "responsible_persons": "MIR Responsible",
-                }
-            )
+        # Only task rows.
+        current_branch = current_branch[
+            current_branch["Task Type"]
+            .fillna("")
+            .astype(str)
+            .str.strip()
+            != ""
+        ].copy()
 
-            if not master.empty:
-                enrich = master[
-                    [
-                        "Market Place",
-                        "Branch Code",
-                        "Order No",
-                        "Task Type",
-                        "Task Status",
-                    ]
-                ].drop_duplicates()
+        # Blank task status means a newly detected pending task.
+        current_blank_status = (
+            current_branch["Task Status"]
+            .fillna("")
+            .astype(str)
+            .str.strip()
+            == ""
+        )
+        current_branch.loc[current_blank_status, "Task Status"] = "Pending"
 
-                base = base.merge(
-                    enrich,
-                    on=["Branch Code","Order No"],
-                    how="left",
-                )
-            else:
-                for col in [
-                    "Market Place",
-                    "Task Type",
-                    "Task Status",
-                ]:
-                    base[col] = ""
+        # Exclude Completed from MIR team workspace.
+        current_branch = current_branch[
+            current_branch["Task Status"]
+            .fillna("")
+            .astype(str)
+            .str.strip()
+            .isin(["Pending", "Working"])
+        ].copy()
 
-            filtered_mir = apply_global_filters(
-                base, f"mir_{branch}"
-            )
+        filtered_current_branch = apply_global_filters(
+            current_branch,
+            f"mir_current_{branch}"
+        )
 
-            show = [
-                "Market Place",
-                "Branch Code",
-                "Order No",
-                "invoice_no",
-                "inv_date",
-                "inv_qty",
-                "price",
-                "product_code",
-                "mir_no",
-                "mir_date",
-                "tei_no",
-                "tei_date",
-                "sr_no",
-                "sr_date",
-                "remarks",
-                "MIR Responsible",
-                "Task Type",
-                "Task Status",
-                "updated_at",
-            ]
+        current_orderwise = exact_dashboard_export(
+            filtered_current_branch,
+            ECOM_VISIBLE_COLUMNS,
+            ECOM_EXPORT_HEADERS,
+        )
 
-            st.dataframe(
-                filtered_mir[
-                    [c for c in show if c in filtered_mir.columns]
-                ],
-                use_container_width=True,
-                hide_index=True,
-            )
+        st.dataframe(
+            current_orderwise,
+            use_container_width=True,
+            hide_index=True,
+        )
 
-            mir_export = pd.DataFrame(
-                {
-                    "Order No": filtered_mir.get("Order No",""),
-                    "Invoice No": filtered_mir.get("invoice_no",""),
-                    "Inv Date": filtered_mir.get("inv_date",""),
-                    "Inv Qty": filtered_mir.get("inv_qty",""),
-                    "Price": filtered_mir.get("price",""),
-                    "Product Code": filtered_mir.get("product_code",""),
-                    "MIR No": filtered_mir.get("mir_no",""),
-                    "MIR Date": filtered_mir.get("mir_date",""),
-                    "TEI No": filtered_mir.get("tei_no",""),
-                    "TEI Date": filtered_mir.get("tei_date",""),
-                    "SR No": filtered_mir.get("sr_no",""),
-                    "SR Date": filtered_mir.get("sr_date",""),
-                    "Remarks": filtered_mir.get("remarks",""),
-                }
-            )
-
-            st.download_button(
-                f"Download Filtered MIR {branch}",
-                workbook_bytes(
-                    mir_export,
-                    None,
-                    f"MIR {branch}",
-                ),
-                file_name=f"MIR_{branch}_{date.today().isoformat()}.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                use_container_width=True,
-            )
+        st.download_button(
+            f"Download Current MIR {branch} Order-wise Reconciliation",
+            protected_branch_pending_download(
+                filtered_current_branch,
+                branch
+            ),
+            file_name=(
+                f"MIR_{branch}_Current_Orderwise_"
+                f"{date.today().isoformat()}.xlsx"
+            ),
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True,
+        )
 
 elif workspace == "Branch Owner & Email Setup":
     if not is_admin_unlocked():

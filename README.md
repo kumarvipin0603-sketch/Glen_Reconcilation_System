@@ -564,3 +564,64 @@ Settlement Process Reconciliation Dashboard now has five filters:
 
 Market Place supports All / Amazon / Flipkart based on the data currently
 available in the reconciliation dashboard.
+
+## v14.16 — MIR Branches Use Order-wise Reconciliation Format
+
+MIR 1600, MIR 5400, MIR 5600 and MIR 7800 now use the same Order-wise
+Reconciliation format as the main E-Com dashboard for:
+- on-screen view
+- filtered download
+- protected team working workbook
+- upload back into the main reconciliation
+
+Editable team fields:
+MIR No, MIR Date, TEI No, TEI Date, Ticket Raised If Any, Ticket Raised Date,
+Team Remarks and Task Completed Date.
+
+The separate legacy MIR-format uploader was removed so there is only one branch
+working format. All source/reconciliation columns remain protected.
+
+## v14.17 — MIR Pending Tasks Only
+
+MIR 1600 / 5400 / 5600 / 7800 now show only active task rows:
+- Pending
+- Working
+
+Completed tasks remain preserved in the main reconciliation, database and audit
+history, but are hidden from the MIR team workspace.
+
+The MIR table/download continues to use the full Order-wise Reconciliation format.
+
+## v14.18 — Rece Amount Date and Refund Date
+
+Two columns added to the E-Com Order-wise Reconciliation format and therefore
+also to MIR 1600 / 5400 / 5600 / 7800 pending-task views/downloads:
+
+- Rece Amount Date — immediately after Rece Amount
+- Refund Date — immediately after Refund
+
+Flipkart uses the existing Payment Date / Refund Date enrichment from Flipkart
+Payments. Amazon Rece Amount Date uses the payment transaction release date;
+Amazon Refund Date uses the latest transaction release date for refund/reversal
+rows in Amazon Payments.
+
+These are source-derived, locked team columns.
+
+## v14.19 — Rece/Refund Dates on Both Main Dashboards
+
+E-Com Process Reconciliation Dashboard:
+- Rece Amount
+- Rece Amount Date
+- Deferred Amount
+- Refund
+- Refund Date
+
+Settlement Process Reconciliation Dashboard:
+- Payment Received
+- Payment Received Date
+- Deferred Amount
+- Refund
+- Refund Date
+
+The corresponding filtered Excel downloads use the same column sequence.
+MIR branch pending-task views continue to inherit the E-Com Order-wise format.
